@@ -116,6 +116,14 @@
       .content {
         position: relative;
       }
+      #bg {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: -1;
+        pointer-events: none;
+      }
       h1 {
         padding-right: 40px;
       }
@@ -148,6 +156,7 @@
     <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
   </head>
   <body>
+    <canvas id="bg" aria-hidden="true"></canvas>
     <div class="content">
       <button class="theme-toggle" id="theme-toggle" type="button" title="Switch light / dark theme" aria-label="Switch light / dark theme"></button>
       <h1>Update PrimaSTEM firmware</h1>
@@ -396,6 +405,218 @@
       } catch (e) {
         document.getElementById('build-date').textContent = document.lastModified || 'unknown';
       }
+    </script>
+    <script>
+      // Animated background: drifting points linked by lines, two slowly turning wireframes,
+      // light parallax on mouse move. Plain canvas 2D, light grey in both themes.
+      (function () {
+        const canvas = document.getElementById('bg');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        // Same faint grey look on both themes: a lighter grey on dark, a darker one on white
+        const GREY_ON_DARK = '205, 205, 205', GREY_ON_LIGHT = '110, 110, 110';
+        const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+        let GREY = GREY_ON_DARK;
+        function pickGrey() {
+          const theme = document.documentElement.dataset.theme;
+          const dark = theme ? theme === 'dark' : systemDark.matches;
+          GREY = dark ? GREY_ON_DARK : GREY_ON_LIGHT;
+        }
+        const SPEED = 0.4; // 1 = speed of the original effect
+        const FIELD = 18, LINK = 2.2, MAX_LINKS = 600, CAM_Z = 10, FOG_NEAR = 8, FOG_FAR = 22;
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        let w = 0, h = 0, focal = 0;
+        function resize() {
+          const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+          w = window.innerWidth;
+          h = window.innerHeight;
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          focal = (h / 2) / Math.tan(Math.PI / 6); // vertical field of view 60 degrees
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        // Points: fewer on narrow screens
+        const count = window.innerWidth < 700 ? 200 : 400;
+        const pos = new Float32Array(count * 3), vel = new Float32Array(count * 3);
+        for (let i = 0; i < count * 3; i += 3) {
+          pos[i] = (Math.random() - 0.5) * FIELD;
+          pos[i + 1] = (Math.random() - 0.5) * FIELD;
+          pos[i + 2] = (Math.random() - 0.5) * FIELD * 0.6;
+          vel[i] = (Math.random() - 0.5) * 0.003;
+          vel[i + 1] = (Math.random() - 0.5) * 0.003;
+          vel[i + 2] = (Math.random() - 0.5) * 0.002;
+        }
+
+        // Torus knot (p=2, q=3): a 64 x 8 grid of vertices around the curve
+        function torusKnot(radius, tube, segU, segV, p, q) {
+          const curve = (u) => {
+            const cs = Math.cos(q / p * u);
+            return [radius * (2 + cs) * 0.5 * Math.cos(u), radius * (2 + cs) * 0.5 * Math.sin(u), radius * Math.sin(q / p * u) * 0.5];
+          };
+          const verts = [], edges = [];
+          for (let i = 0; i < segU; i++) {
+            const u = i / segU * p * Math.PI * 2;
+            const a = curve(u), b = curve(u + 0.01);
+            const t = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let n = [b[0] + a[0], b[1] + a[1], b[2] + a[2]];
+            let bn = cross(t, n);
+            n = cross(bn, t);
+            bn = norm(bn); n = norm(n);
+            for (let j = 0; j < segV; j++) {
+              const v = j / segV * Math.PI * 2, cx = -tube * Math.cos(v), cy = tube * Math.sin(v);
+              verts.push([a[0] + cx * n[0] + cy * bn[0], a[1] + cx * n[1] + cy * bn[1], a[2] + cx * n[2] + cy * bn[2]]);
+              const k = i * segV + j;
+              edges.push(k, ((i + 1) % segU) * segV + j, k, i * segV + (j + 1) % segV);
+            }
+          }
+          return { verts, edges };
+        }
+
+        // Icosahedron subdivided once, pushed out to a sphere
+        function icosahedron(radius) {
+          const t = (1 + Math.sqrt(5)) / 2;
+          const base = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
+          const faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+          const verts = base.map((v) => norm(v)), mid = {}, edgeSet = new Set();
+          const midpoint = (a, b) => {
+            const key = a < b ? a + '_' + b : b + '_' + a;
+            if (mid[key] === undefined) {
+              mid[key] = verts.length;
+              verts.push(norm([(verts[a][0] + verts[b][0]) / 2, (verts[a][1] + verts[b][1]) / 2, (verts[a][2] + verts[b][2]) / 2]));
+            }
+            return mid[key];
+          };
+          const addEdge = (a, b) => edgeSet.add(a < b ? a + '_' + b : b + '_' + a);
+          for (const [a, b, c] of faces) {
+            const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+            for (const [x, y, z] of [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]) { addEdge(x, y); addEdge(y, z); addEdge(z, x); }
+          }
+          const edges = [];
+          edgeSet.forEach((k) => { const [a, b] = k.split('_'); edges.push(+a, +b); });
+          return { verts: verts.map((v) => [v[0] * radius, v[1] * radius, v[2] * radius]), edges };
+        }
+
+        function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+        function norm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
+
+        const knot = torusKnot(2.5, 0.6, 64, 8, 2, 3);
+        const ico = icosahedron(3);
+
+        // Camera at (camX, camY, 10) looking at the origin
+        let camX = 0, camY = 0, mouseX = 0, mouseY = 0;
+        window.addEventListener('mousemove', (e) => {
+          mouseX = (e.clientX / window.innerWidth - 0.5) * 2;
+          mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
+        });
+        let R, U, F; // camera basis
+        function setCamera() {
+          F = norm([-camX, -camY, -CAM_Z]);
+          R = norm(cross(F, [0, 1, 0]));
+          U = cross(R, F);
+        }
+        // Writes screen x, y and distance into out; returns false when behind the camera
+        function project(x, y, z, out) {
+          const dx = x - camX, dy = y - camY, dz = z - CAM_Z;
+          const d = dx * F[0] + dy * F[1] + dz * F[2];
+          if (d <= 0.1) return false;
+          out[0] = w / 2 + (dx * R[0] + dy * R[1] + dz * R[2]) * focal / d;
+          out[1] = h / 2 - (dx * U[0] + dy * U[1] + dz * U[2]) * focal / d;
+          out[2] = d;
+          return true;
+        }
+        function fog(d) { return d <= FOG_NEAR ? 1 : d >= FOG_FAR ? 0 : 1 - (d - FOG_NEAR) / (FOG_FAR - FOG_NEAR); }
+
+        const scr = new Float32Array(count * 3), ok = new Uint8Array(count), pa = [0, 0, 0], pb = [0, 0, 0];
+
+        function drawMesh(mesh, rx, ry, rz, ox, oy, oz, alpha) {
+          const sx = Math.sin(rx), cx = Math.cos(rx), sy = Math.sin(ry), cy = Math.cos(ry), sz = Math.sin(rz), cz = Math.cos(rz);
+          const pts = mesh.verts.map(([x, y, z]) => {
+            let y1 = y * cx - z * sx, z1 = y * sx + z * cx;   // rotate X
+            let x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy; // rotate Y
+            const x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz; // rotate Z
+            const out = [0, 0, 0];
+            return project(x3 + ox, y3 + oy, z2 + oz, out) ? out : null;
+          });
+          ctx.strokeStyle = 'rgba(' + GREY + ',' + alpha + ')';
+          ctx.beginPath();
+          for (let i = 0; i < mesh.edges.length; i += 2) {
+            const a = pts[mesh.edges[i]], b = pts[mesh.edges[i + 1]];
+            if (!a || !b) continue;
+            ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]);
+          }
+          ctx.stroke();
+        }
+
+        const start = performance.now();
+        function frame(now) {
+          const t = (now - start) / 1000 * SPEED, half = FIELD / 2;
+          camX += (mouseX * 1.2 - camX) * 0.02;
+          camY += (-mouseY * 0.8 - camY) * 0.02;
+          setCamera();
+          pickGrey();
+          ctx.clearRect(0, 0, w, h);
+          ctx.lineWidth = 1;
+
+          drawMesh(knot, t * 0.08, t * 0.12, t * 0.05, 2, Math.sin(t * 0.4) * 0.3, -3, 0.06);
+          drawMesh(ico, -t * 0.06, t * 0.1, 0, -3, 1 + Math.cos(t * 0.3) * 0.4, -5, 0.05);
+
+          for (let i = 0; i < count; i++) {
+            const i3 = i * 3;
+            if (!reduced) {
+              pos[i3] += (vel[i3] + Math.sin(t * 0.3 + i * 0.01) * 0.001) * SPEED;
+              pos[i3 + 1] += (vel[i3 + 1] + Math.cos(t * 0.2 + i * 0.015) * 0.001) * SPEED;
+              pos[i3 + 2] += vel[i3 + 2] * SPEED;
+              for (let j = 0; j < 3; j++) {
+                const lim = j === 2 ? half * 0.6 : half;
+                if (pos[i3 + j] > lim) pos[i3 + j] = -lim;
+                if (pos[i3 + j] < -lim) pos[i3 + j] = lim;
+              }
+            }
+            ok[i] = project(pos[i3], pos[i3 + 1], pos[i3 + 2], pa) ? 1 : 0;
+            scr[i3] = pa[0]; scr[i3 + 1] = pa[1]; scr[i3 + 2] = pa[2];
+          }
+
+          // Links between close points; check every third point, like the original effect
+          let links = 0;
+          for (let i = 0; i < count && links < MAX_LINKS; i += 3) {
+            const i3 = i * 3;
+            for (let j = i + 3; j < count && links < MAX_LINKS; j += 3) {
+              const j3 = j * 3;
+              const dx = pos[i3] - pos[j3], dy = pos[i3 + 1] - pos[j3 + 1], dz = pos[i3 + 2] - pos[j3 + 2];
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 >= LINK * LINK || !ok[i] || !ok[j]) continue;
+              const a = (1 - Math.sqrt(d2) / LINK) * 0.22 * fog((scr[i3 + 2] + scr[j3 + 2]) / 2);
+              ctx.strokeStyle = 'rgba(' + GREY + ',' + a.toFixed(3) + ')';
+              ctx.beginPath();
+              ctx.moveTo(scr[i3], scr[i3 + 1]);
+              ctx.lineTo(scr[j3], scr[j3 + 1]);
+              ctx.stroke();
+              links++;
+            }
+          }
+
+          for (let i = 0; i < count; i++) {
+            if (!ok[i]) continue;
+            const i3 = i * 3, d = scr[i3 + 2];
+            const size = Math.max(0.8, 0.04 * focal / d);
+            ctx.fillStyle = 'rgba(' + GREY + ',' + (0.5 * fog(d)).toFixed(3) + ')';
+            ctx.fillRect(scr[i3] - size / 2, scr[i3 + 1] - size / 2, size, size);
+          }
+
+          if (!reduced) requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+        // With reduced motion the single frame must be redrawn when the theme changes
+        if (reduced) {
+          new MutationObserver(() => requestAnimationFrame(frame)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+          systemDark.addEventListener('change', () => requestAnimationFrame(frame));
+        }
+      })();
     </script>
   </body>
 </html>
