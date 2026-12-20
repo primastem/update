@@ -409,139 +409,128 @@
       }
     </script>
     <script>
-      // Animated background: drifting points linked by lines,
-      // light parallax on mouse move. Plain canvas 2D, light grey in both themes.
+      // Animated background: slow twinkling points with a soft glow, linked when they come close;
+      // points scatter away from the cursor. Plain canvas 2D, faint grey in both themes.
       (function () {
         const canvas = document.getElementById('bg');
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        // Same faint grey look on both themes: a lighter grey on dark, a darker one on white
-        const GREY_ON_DARK = '205, 205, 205', GREY_ON_LIGHT = '110, 110, 110';
+        const LINK = 130;          // px, longest link
+        const AREA = 9000;         // px² of screen per point
+        const REACH = 200;         // px, cursor influence
+        const SPEED = 0.12;        // px per frame at 60 fps
+        const THEMES = {
+          dark: { rgb: '205, 205, 205', link: 0.22, dot: 0.5, glow: 0.16 },
+          light: { rgb: '110, 110, 110', link: 0.22, dot: 0.45, glow: 0.12 }
+        };
         const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
-        let GREY = GREY_ON_DARK;
-        function pickGrey() {
-          const theme = document.documentElement.dataset.theme;
-          const dark = theme ? theme === 'dark' : systemDark.matches;
-          GREY = dark ? GREY_ON_DARK : GREY_ON_LIGHT;
-        }
-        const SPEED = 0.4; // 1 = speed of the original effect
-        const FIELD = 18, LINK = 2.5, MAX_LINKS = 600, CAM_Z = 10, FOG_NEAR = 8, FOG_FAR = 22;
         const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const rand = (a, b) => a + Math.random() * (b - a);
 
-        let w = 0, h = 0, focal = 0;
+        let w = 0, h = 0, points = [];
+        function newPoint() {
+          return { x: rand(0, w), y: rand(0, h), dir: rand(0, Math.PI * 2), speed: rand(0.5, 1.5) * SPEED,
+            px: 0, py: 0, r: rand(0.8, 2.2), blink: rand(0.4, 1.2), phase: rand(0, Math.PI * 2) };
+        }
         function resize() {
-          const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+          const dpr = Math.min(window.devicePixelRatio || 1, 2), oldW = w, oldH = h;
           w = window.innerWidth;
           h = window.innerHeight;
           canvas.width = Math.round(w * dpr);
           canvas.height = Math.round(h * dpr);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          focal = (h / 2) / Math.tan(Math.PI / 6); // vertical field of view 60 degrees
-        }
-        resize();
-        window.addEventListener('resize', resize);
-
-        // Points: fewer on narrow screens
-        const count = window.innerWidth < 700 ? 133 : 267;
-        const pos = new Float32Array(count * 3), vel = new Float32Array(count * 3);
-        for (let i = 0; i < count * 3; i += 3) {
-          pos[i] = (Math.random() - 0.5) * FIELD;
-          pos[i + 1] = (Math.random() - 0.5) * FIELD;
-          pos[i + 2] = (Math.random() - 0.5) * FIELD * 0.6;
-          vel[i] = (Math.random() - 0.5) * 0.003;
-          vel[i + 1] = (Math.random() - 0.5) * 0.003;
-          vel[i + 2] = (Math.random() - 0.5) * 0.002;
+          if (oldW) points.forEach((p) => { p.x *= w / oldW; p.y *= h / oldH; });
+          const n = Math.max(40, Math.min(200, Math.round(w * h / AREA)));
+          while (points.length < n) points.push(newPoint());
+          points.length = n;
+          if (reduced) requestAnimationFrame(frame);
         }
 
-        function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
-        function norm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
-
-        // Camera at (camX, camY, 10) looking at the origin
-        let camX = 0, camY = 0, mouseX = 0, mouseY = 0;
-        window.addEventListener('mousemove', (e) => {
-          mouseX = (e.clientX / window.innerWidth - 0.5) * 2;
-          mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
-        });
-        let R, U, F; // camera basis
-        function setCamera() {
-          F = norm([-camX, -camY, -CAM_Z]);
-          R = norm(cross(F, [0, 1, 0]));
-          U = cross(R, F);
+        // Glow is drawn once per theme and then stamped under every point
+        let theme = null;
+        const glow = document.createElement('canvas');
+        glow.width = glow.height = 64;
+        function pickTheme() {
+          const set = document.documentElement.dataset.theme;
+          const next = THEMES[set || (systemDark.matches ? 'dark' : 'light')];
+          if (next === theme) return;
+          theme = next;
+          const g = glow.getContext('2d'), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+          grad.addColorStop(0, 'rgba(' + theme.rgb + ',1)');
+          grad.addColorStop(0.4, 'rgba(' + theme.rgb + ',0.3)');
+          grad.addColorStop(1, 'rgba(' + theme.rgb + ',0)');
+          g.clearRect(0, 0, 64, 64);
+          g.fillStyle = grad;
+          g.fillRect(0, 0, 64, 64);
         }
-        // Writes screen x, y and distance into out; returns false when behind the camera
-        function project(x, y, z, out) {
-          const dx = x - camX, dy = y - camY, dz = z - CAM_Z;
-          const d = dx * F[0] + dy * F[1] + dz * F[2];
-          if (d <= 0.1) return false;
-          out[0] = w / 2 + (dx * R[0] + dy * R[1] + dz * R[2]) * focal / d;
-          out[1] = h / 2 - (dx * U[0] + dy * U[1] + dz * U[2]) * focal / d;
-          out[2] = d;
-          return true;
+
+        let cursor = null;
+        window.addEventListener('pointermove', (e) => { cursor = e.pointerType === 'mouse' ? { x: e.clientX, y: e.clientY } : null; });
+        document.documentElement.addEventListener('pointerleave', () => { cursor = null; });
+
+        function move(p, t, dt) {
+          const dir = p.dir + Math.sin(t * 0.1 + p.phase) * 0.8;
+          if (cursor) {
+            const dx = cursor.x - p.x, dy = cursor.y - p.y, d = Math.hypot(dx, dy);
+            if (d > 0 && d < REACH) {
+              const push = 0.05 * (1 - d / REACH) * (1 - d / REACH) * dt;
+              p.px -= dx / d * push;
+              p.py -= dy / d * push;
+            }
+          }
+          const keep = Math.pow(0.98, dt);
+          p.px *= keep;
+          p.py *= keep;
+          p.x += (Math.cos(dir) * p.speed + p.px) * dt;
+          p.y += (Math.sin(dir) * p.speed + p.py) * dt;
+          if (p.x < -20) p.x = w + 20; else if (p.x > w + 20) p.x = -20;
+          if (p.y < -20) p.y = h + 20; else if (p.y > h + 20) p.y = -20;
         }
-        function fog(d) { return d <= FOG_NEAR ? 1 : d >= FOG_FAR ? 0 : 1 - (d - FOG_NEAR) / (FOG_FAR - FOG_NEAR); }
 
-        const scr = new Float32Array(count * 3), ok = new Uint8Array(count), pa = [0, 0, 0];
-
-        const start = performance.now();
+        let last = 0;
         function frame(now) {
-          const t = (now - start) / 1000 * SPEED, half = FIELD / 2;
-          camX += (mouseX * 1.2 - camX) * 0.02;
-          camY += (-mouseY * 0.8 - camY) * 0.02;
-          setCamera();
-          pickGrey();
+          const t = now / 1000, dt = Math.min((now - last) / 16.7, 3);
+          last = now;
+          pickTheme();
+          if (!reduced) points.forEach((p) => move(p, t, dt));
           ctx.clearRect(0, 0, w, h);
-          ctx.lineWidth = 1;
 
-          for (let i = 0; i < count; i++) {
-            const i3 = i * 3;
-            if (!reduced) {
-              pos[i3] += (vel[i3] + Math.sin(t * 0.3 + i * 0.01) * 0.001) * SPEED;
-              pos[i3 + 1] += (vel[i3 + 1] + Math.cos(t * 0.2 + i * 0.015) * 0.001) * SPEED;
-              pos[i3 + 2] += vel[i3 + 2] * SPEED;
-              for (let j = 0; j < 3; j++) {
-                const lim = j === 2 ? half * 0.6 : half;
-                if (pos[i3 + j] > lim) pos[i3 + j] = -lim;
-                if (pos[i3 + j] < -lim) pos[i3 + j] = lim;
-              }
-            }
-            ok[i] = project(pos[i3], pos[i3 + 1], pos[i3 + 2], pa) ? 1 : 0;
-            scr[i3] = pa[0]; scr[i3 + 1] = pa[1]; scr[i3 + 2] = pa[2];
-          }
-
-          // Links between close points; check every third point, like the original effect
-          let links = 0;
-          for (let i = 0; i < count && links < MAX_LINKS; i += 3) {
-            const i3 = i * 3;
-            for (let j = i + 3; j < count && links < MAX_LINKS; j += 3) {
-              const j3 = j * 3;
-              const dx = pos[i3] - pos[j3], dy = pos[i3 + 1] - pos[j3 + 1], dz = pos[i3 + 2] - pos[j3 + 2];
-              const d2 = dx * dx + dy * dy + dz * dz;
-              if (d2 >= LINK * LINK || !ok[i] || !ok[j]) continue;
-              const a = (1 - Math.sqrt(d2) / LINK) * 0.15 * fog((scr[i3 + 2] + scr[j3 + 2]) / 2);
-              ctx.strokeStyle = 'rgba(' + GREY + ',' + a.toFixed(3) + ')';
+          ctx.lineWidth = 0.8;
+          for (let i = 0; i < points.length; i++) {
+            for (let j = i + 1; j < points.length; j++) {
+              const a = points[i], b = points[j], dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+              if (d2 >= LINK * LINK) continue;
+              ctx.strokeStyle = 'rgba(' + theme.rgb + ',' + ((1 - Math.sqrt(d2) / LINK) * theme.link).toFixed(3) + ')';
               ctx.beginPath();
-              ctx.moveTo(scr[i3], scr[i3 + 1]);
-              ctx.lineTo(scr[j3], scr[j3 + 1]);
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
               ctx.stroke();
-              links++;
             }
           }
 
-          for (let i = 0; i < count; i++) {
-            if (!ok[i]) continue;
-            const i3 = i * 3, d = scr[i3 + 2];
-            const size = Math.max(0.8, 0.04 * focal / d);
-            ctx.fillStyle = 'rgba(' + GREY + ',' + (0.33 * fog(d)).toFixed(3) + ')';
-            ctx.fillRect(scr[i3] - size / 2, scr[i3 + 1] - size / 2, size, size);
+          ctx.fillStyle = 'rgb(' + theme.rgb + ')';
+          for (const p of points) {
+            const k = 0.7 + 0.3 * Math.sin(t * p.blink + p.phase), halo = p.r * 6;
+            ctx.globalAlpha = theme.glow * k;
+            ctx.drawImage(glow, p.x - halo, p.y - halo, halo * 2, halo * 2);
+            ctx.globalAlpha = theme.dot * k;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fill();
           }
+          ctx.globalAlpha = 1;
 
           if (!reduced) requestAnimationFrame(frame);
         }
-        requestAnimationFrame(frame);
-        // With reduced motion the single frame must be redrawn when the theme changes
+
+        resize();
+        window.addEventListener('resize', resize);
         if (reduced) {
+          // The single still frame must be redrawn when the theme changes
           new MutationObserver(() => requestAnimationFrame(frame)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
           systemDark.addEventListener('change', () => requestAnimationFrame(frame));
+        } else {
+          requestAnimationFrame(frame);
         }
       })();
     </script>
