@@ -416,7 +416,7 @@
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         const LINK = 130;          // px, longest link
-        const AREA = 9000;         // px² of screen per point
+        const AREA = 13500;        // px² of screen per point
         const REACH = 200;         // px, cursor influence
         const SPEED = 0.12;        // px per frame at 60 fps
         const THEMES = {
@@ -440,7 +440,7 @@
           canvas.height = Math.round(h * dpr);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           if (oldW) points.forEach((p) => { p.x *= w / oldW; p.y *= h / oldH; });
-          const n = Math.max(40, Math.min(200, Math.round(w * h / AREA)));
+          const n = Math.max(27, Math.min(133, Math.round(w * h / AREA)));
           while (points.length < n) points.push(newPoint());
           points.length = n;
           if (reduced) requestAnimationFrame(frame);
