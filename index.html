@@ -192,6 +192,7 @@
         <p id="connect-label">3. Click the Connect button below. In the pop-up window, choose the line that says "USB JTAG/serial debug unit (COM...)".</p>
         <p class="erase-warning">Leave "Erase device" unchecked. A normal update does not need it. Erasing wipes calibration and the pairing between robot and control board. Use it only if PrimaSTEM support asks you to.</p>
         <p class="erase-warning">Never updated, or last updated before October 20, 2026? This update may reset pairing, calibration and volume. This is normal. Update both devices and unplug the cable. Hold ▶ Start on the control board for more than 10 seconds to <a href="https://docs.primastem.com/en/usermanual#connecting-the-control-board-and-robot" target="_blank" rel="noopener">pair them</a>. Then run the "Calibration" token (<a href="https://docs.primastem.com/en/usermanual#robot-calibration" target="_blank" rel="noopener">how to calibrate</a>).</p>
+        <p id="manifest-error" class="erase-warning hidden" role="alert">Could not load the firmware information. Check the internet connection. <button type="button" id="manifest-retry">Try again</button></p>
         <p>
           <esp-web-install-button class="invisible"></esp-web-install-button>
         </p>
@@ -231,8 +232,21 @@
       let selectedDevice = null;
       let selectedLang = null;
 
-      function detectLocale() {
-        return (navigator.language || 'en').toLowerCase().slice(0, 2);
+      // EN: which language of the list fits the browser: the exact code first, then the same language with
+      //     or without a region (pt, pt-PT -> pt-BR, fr-CA -> fr). Norwegian is one entry (nb), browsers
+      //     also call it no or nn. The whole first part is compared: "fil" (Filipino) is not "fi" (Finnish).
+      // RU: какой язык списка подходит браузеру: сначала точный код, потом тот же язык с другим регионом
+      //     или без него (pt, pt-PT -> pt-BR, fr-CA -> fr). Норвежский в списке один (nb), браузеры
+      //     называют его и no, и nn. Сравнивается вся первая часть: fil (филиппинский) - не fi (финский).
+      function matchLocale(languages) {
+        const wanted = (navigator.language || 'en').toLowerCase();
+        const base = code => {
+          const lang = code.toLowerCase().split('-')[0];
+          return lang === 'no' || lang === 'nn' ? 'nb' : lang;
+        };
+        const hit = languages.find(l => l.code.toLowerCase() === wanted)
+          || languages.find(l => base(l.code) === base(wanted));
+        return hit?.code;
       }
 
       // All possible languages — add new ones here as you expand.
@@ -266,9 +280,13 @@
         const checks = ALL_LANGS.map(async lang => {
           try {
             const res = await fetch(`./firmware/s3/audio/${lang.code}/storage.bin`, { method: 'HEAD' });
-            return res.ok ? lang : null;
+            // EN: only "404 not found" means there is no such voice. A network or server error proves
+            //     nothing: the language stays, otherwise English would be selected in its place.
+            // RU: только «404 не найдено» значит, что такого голоса нет. Сбой сети или сервера ничего
+            //     не доказывает: язык остаётся, иначе вместо него был бы выбран английский.
+            return res.status === 404 ? null : lang;
           } catch {
-            return null;
+            return lang;
           }
         });
         const found = (await Promise.all(checks)).filter(Boolean);
@@ -279,8 +297,7 @@
       function buildLangGrid(languages) {
         const grid = document.getElementById('lang-grid');
         grid.innerHTML = '';
-        const detectedLocale = detectLocale();
-        let defaultLang = languages.find(l => l.code === detectedLocale) ? detectedLocale : languages[0]?.code;
+        const defaultLang = matchLocale(languages) || languages[0]?.code;
 
         languages.forEach(({ code, name }) => {
           const li = document.createElement('li');
@@ -304,12 +321,23 @@
         if (selectedDevice) updateManifest();
       }
 
+      // EN: every choice of device or language gets a number. An answer for an older number is thrown away:
+      //     a slow answer for "Robot" must not replace the later choice "Control board".
+      // RU: каждый выбор устройства или языка получает номер. Ответ на старый номер выбрасывается:
+      //     медленный ответ на «Robot» не должен затереть более поздний выбор «Control board».
+      let choiceNumber = 0;
+
       async function updateManifest() {
         if (!selectedDevice) return;
         if (!selectedLang) return;
 
+        const choice = ++choiceNumber;
         const button = document.querySelector('esp-web-install-button');
+        const errorBox = document.getElementById('manifest-error');
+        // Until this choice is ready there is nothing to install: no button, no old manifest.
         button.classList.add('invisible');
+        button.manifest = undefined;
+        errorBox.classList.add('hidden');
 
         if (currentBlobUrl) {
           URL.revokeObjectURL(currentBlobUrl);
@@ -319,11 +347,15 @@
         // Fetch base manifest, patch storage.bin path for selected locale,
         // serve as Blob URL (paths must be absolute so esp-web-tools resolves
         // them correctly from a blob: URL instead of relative to page URL).
-        // Falls back to direct manifest if fetch fails (e.g. local file:// testing).
+        // EN: if the fetch fails, say so and offer a retry. Never fall back to the plain manifest:
+        //     its voice is English, whatever language is selected.
+        // RU: если запрос не удался, сказать об этом и дать повторить. Обычный манифест вместо него
+        //     не подставлять: в нём английский голос, какой бы язык ни был выбран.
         try {
           const response = await fetch(`./manifest_${selectedDevice}.json`);
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
+          if (choice !== choiceNumber) return;   // a newer choice is on its way
           const base = new URL('./', window.location.href).href;
 
           for (const build of data.builds) {
@@ -339,11 +371,15 @@
           currentBlobUrl = URL.createObjectURL(blob);
           button.manifest = currentBlobUrl;
         } catch (err) {
-          console.warn('Dynamic manifest failed, using default:', err);
-          button.manifest = `./manifest_${selectedDevice}.json`;
+          if (choice !== choiceNumber) return;
+          console.warn('Manifest failed:', err);
+          errorBox.classList.remove('hidden');
+          return;
         }
         button.classList.remove('invisible');
       }
+
+      document.getElementById('manifest-retry').addEventListener('click', updateManifest);
 
       // Device selection
       document.querySelectorAll('input[name="device"]').forEach(radio =>
