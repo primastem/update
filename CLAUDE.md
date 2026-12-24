@@ -15,7 +15,7 @@ Static firmware update web app for **PrimaSTEM** robotics devices (ESP32 and ESP
 ## Architecture
 
 ### Single-page app (`index.html`)
-- Uses [`esp-web-tools`](https://github.com/esphome/esp-web-tools) v10 from CDN (`unpkg.com`) for WebUSB-based device flashing
+- Uses [`esp-web-tools`](https://github.com/esphome/esp-web-tools) 10.5.2, stored in `vendor/esp-web-tools-10.5.2/` (no CDN; version, source and SHA-256 in its README). Do not swap it for a floating `@10`
 - A radio button group sets `button.manifest` on the `<esp-web-install-button>` element
 - Six device entries: `robot`, `control`, `rcrobot`, `rccontrol`, `exprobot`, `expcontrol`
 - Each maps to a manifest file: `manifest_{type}.json` — the radio `value` IS the manifest suffix
